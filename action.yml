@@ -1,0 +1,31 @@
+{
+  "name": "a11ygate",
+  "description": "Audit a site for accessibility regressions with Playwright and axe-core.",
+  "inputs": {
+    "url": {
+      "description": "Base URL of the running site.",
+      "required": true
+    },
+    "routes": {
+      "description": "Comma-separated routes to audit.",
+      "default": "/"
+    },
+    "standard": {
+      "description": "Accessibility standard (wcag21aa, wcag22aa, or en301549).",
+      "default": "wcag22aa"
+    },
+    "baseline": {
+      "description": "Baseline JSON path relative to the workspace."
+    },
+    "html_out": {
+      "description": "Path for the HTML Evidence Pack."
+    },
+    "sarif_out": {
+      "description": "Path for the SARIF 2.1.0 report."
+    }
+  },
+  "runs": {
+    "using": "node24",
+    "main": "dist/action.js"
+  }
+}
