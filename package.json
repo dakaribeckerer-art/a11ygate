@@ -34,7 +34,7 @@
     "a11ygate": "./dist/cli.js"
   },
   "scripts": {
-    "build": "tsup src/cli.ts src/action.ts src/index.ts --format esm --dts --clean",
+    "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "prepublishOnly": "npm run typecheck && npm test && npm run build"

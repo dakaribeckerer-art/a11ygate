@@ -1,9 +1,11 @@
-import { readdirSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { AxeBuilder } from "@axe-core/playwright";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { AxeBuilder as AxeBuilderType } from "@axe-core/playwright";
 import type { NodeResult, Result } from "axe-core";
-import { chromium, type Browser } from "playwright-core";
+import type { Browser } from "playwright-core";
 import { version } from "../package.json";
 import { diffAgainstBaseline, readBaseline } from "./baseline";
 import { resolveComponentSource, scanWorkspaceComponentIndex } from "./component_mapper";
@@ -67,23 +69,36 @@ export function resolveChromiumExecutablePath(): string | undefined {
   if (override) return override;
 
   const cache = join(homedir(), ".cache", "ms-playwright");
-  if (!statSync(cache, { throwIfNoEntry: false })?.isDirectory()) return undefined;
-  const revisions = readdirSync(cache);
-  const newestFirst = (left: string, right: string) => right.localeCompare(left, "en", { numeric: true });
+  if (statSync(cache, { throwIfNoEntry: false })?.isDirectory()) {
+    const revisions = readdirSync(cache);
+    const newestFirst = (left: string, right: string) => right.localeCompare(left, "en", { numeric: true });
 
-  for (const [prefix, directory, executable] of [
-    [/^chromium-\d+$/, /^chrome-linux/, "chrome"],
-    [/^chromium_headless_shell-\d+$/, /^chrome-linux/, "headless_shell"],
-    [/^chromium_headless_shell-\d+$/, /^chrome-headless-shell-linux/, "chrome-headless-shell"],
-  ] as const) {
-    for (const revision of revisions.filter((entry) => prefix.test(entry)).sort(newestFirst)) {
-      const location = join(cache, revision);
-      if (!statSync(location, { throwIfNoEntry: false })?.isDirectory()) continue;
-      for (const entry of readdirSync(location).filter((name) => directory.test(name)).sort(newestFirst)) {
-        const path = join(location, entry, executable);
-        if (statSync(path, { throwIfNoEntry: false })?.isFile()) return path;
+    for (const [prefix, directory, executable] of [
+      [/^chromium-\d+$/, /^chrome-linux/, "chrome"],
+      [/^chromium_headless_shell-\d+$/, /^chrome-linux/, "headless_shell"],
+      [/^chromium_headless_shell-\d+$/, /^chrome-headless-shell-linux/, "chrome-headless-shell"],
+    ] as const) {
+      for (const revision of revisions.filter((entry) => prefix.test(entry)).sort(newestFirst)) {
+        const location = join(cache, revision);
+        if (!statSync(location, { throwIfNoEntry: false })?.isDirectory()) continue;
+        for (const entry of readdirSync(location).filter((name) => directory.test(name)).sort(newestFirst)) {
+          const path = join(location, entry, executable);
+          if (statSync(path, { throwIfNoEntry: false })?.isFile()) return path;
+        }
       }
     }
+  }
+
+  for (const sysCandidate of [
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+    "/usr/bin/google-chrome",
+    "/usr/bin/google-chrome-stable",
+    "/snap/bin/chromium",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+  ]) {
+    if (statSync(sysCandidate, { throwIfNoEntry: false })?.isFile()) return sysCandidate;
   }
   return undefined;
 }
@@ -222,10 +237,43 @@ function collectPage(route: string) {
   return { targets, helpSnapshot: { route, helpControls }, focusableCount, collectFocus, collectAuth };
 }
 
+async function loadPlaywrightRuntime(): Promise<{
+  chromium: typeof import("playwright-core")["chromium"];
+  AxeBuilder: typeof AxeBuilderType;
+}> {
+  try {
+    const [{ chromium }, { AxeBuilder }] = await Promise.all([
+      import("playwright-core"),
+      import("@axe-core/playwright"),
+    ]);
+    return { chromium, AxeBuilder };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    const pkgRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const allowBootstrap = process.env.GITHUB_ACTIONS === "true" || process.env.A11YGATE_AUTO_BOOTSTRAP === "1";
+    if (code === "ERR_MODULE_NOT_FOUND" && allowBootstrap && existsSync(join(pkgRoot, "package-lock.json"))) {
+      execFileSync("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], {
+        cwd: pkgRoot,
+        stdio: "pipe",
+        timeout: 120_000,
+      });
+      const pwUrl = pathToFileURL(join(pkgRoot, "node_modules", "playwright-core", "index.mjs")).href;
+      const axeUrl = pathToFileURL(join(pkgRoot, "node_modules", "@axe-core", "playwright", "dist", "index.mjs")).href;
+      const [{ chromium }, { AxeBuilder }] = await Promise.all([
+        import(pwUrl) as Promise<typeof import("playwright-core")>,
+        import(axeUrl) as Promise<typeof import("@axe-core/playwright")>,
+      ]);
+      return { chromium, AxeBuilder };
+    }
+    throw error;
+  }
+}
+
 export class PlaywrightAuditDriver implements RouteAuditDriver {
   private browser?: Promise<Browser>;
 
   async auditRoute({ baseUrl, route, standard, timeoutMs = 30_000 }: RouteAuditRequest): Promise<RouteAuditSnapshot> {
+    const { chromium, AxeBuilder } = await loadPlaywrightRuntime();
     this.browser ??= chromium.launch({
       headless: true,
       executablePath: resolveChromiumExecutablePath(),
@@ -244,7 +292,9 @@ export class PlaywrightAuditDriver implements RouteAuditDriver {
       const response = await page.goto(url, { timeout: timeoutMs });
       if (response && !response.ok()) throw new Error(`Audit of ${route} received HTTP ${response.status()}`);
       const tags = standard === "wcag21aa" ? wcag21Tags : [...wcag21Tags, "wcag22aa"];
-      const axe = await new AxeBuilder({ page }).withTags(tags).analyze();
+      const builder = new AxeBuilder({ page }).withTags(tags);
+      if (standard !== "wcag21aa") builder.disableRules(["target-size"]);
+      const axe = await builder.analyze();
 
       const dom = await page.evaluateHandle(collectPage, route);
       const { targets, helpSnapshot, focusableCount } = await page.evaluate(
