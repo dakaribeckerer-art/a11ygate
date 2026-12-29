@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Code-level WCAG 2.2 AA / EAA (EN 301 549) accessibility CI gate for React & Next.js with Playwright, axe-core, 4 custom WCAG 2.2 checks, baseline diff-gate, SARIF 2.1.0, and Evidence Pack",
   "license": "MIT",
+  "author": "Parr Shannon (dakaribeckerer-art) <229112253+dakaribeckerer-art@users.noreply.github.com>",
   "type": "module",
   "engines": {
     "node": ">=24.0.0"
